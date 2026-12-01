@@ -4,6 +4,8 @@ mod clicker;
 mod config;
 #[cfg(unix)]
 mod control;
+#[cfg(target_os = "linux")]
+mod hotkeys;
 mod ui;
 
 use std::io::stdout;
@@ -256,6 +258,23 @@ fn start_control(app: &mut App) -> Option<control::Server> {
     }
 }
 
+/// Registra F6 y Mayús+F6 en el compositor, sin tocar su configuración.
+#[cfg(target_os = "linux")]
+fn start_hotkeys(app: &mut App) -> Option<hotkeys::Hotkeys> {
+    match hotkeys::Hotkeys::install() {
+        Ok(guard) => {
+            app.hotkeys_active = true;
+            Some(guard)
+        }
+        Err(err) => {
+            app.note(format!(
+                "sin atajo global ({err}); usa espacio o «klic ctl toggle»"
+            ));
+            None
+        }
+    }
+}
+
 /// Cierra el clic y el terminal si el proceso recibe SIGINT, SIGTERM o SIGHUP.
 fn install_signal_flag() -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
@@ -278,6 +297,9 @@ fn run_tui(config: Config, warning: Option<String>) -> Result<(), String> {
 
     #[cfg(unix)]
     let _control = start_control(&mut app);
+
+    #[cfg(target_os = "linux")]
+    let _hotkeys = start_hotkeys(&mut app);
 
     let terminate = install_signal_flag();
     event_loop(&mut terminal, &mut app, &terminate)

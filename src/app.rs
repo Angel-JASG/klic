@@ -16,6 +16,8 @@ pub struct App {
     pub measured_cps: f64,
     pub message: String,
     pub should_quit: bool,
+    /// Si el atajo global F6 quedó registrado en el compositor.
+    pub hotkeys_active: bool,
     last_sample: Instant,
     last_count: u64,
     #[cfg(unix)]
@@ -31,6 +33,7 @@ impl App {
             measured_cps: 0.0,
             message: warning.unwrap_or_else(|| "listo. espacio para empezar".to_string()),
             should_quit: false,
+            hotkeys_active: false,
             last_sample: Instant::now(),
             last_count: 0,
             #[cfg(unix)]
@@ -50,7 +53,6 @@ impl App {
         status: std::sync::Arc<std::sync::Mutex<crate::control::Status>>,
     ) {
         self.control = Some(ControlChannel { rx, status });
-        self.message = "control activo: engancha «klic ctl toggle» a una tecla".to_string();
     }
 
     /// Ejecuta una orden llegada por el socket.
