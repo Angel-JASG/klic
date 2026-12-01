@@ -1,4 +1,5 @@
 mod app;
+mod backends;
 mod clicker;
 mod config;
 mod ui;
@@ -116,14 +117,14 @@ fn doctor() -> Result<(), String> {
             .unwrap_or_else(|| "no disponible".into())
     );
 
-    clicker::probe()?;
-    println!("entrada  : backend abierto (X11/XWayland en Linux, SendInput en Windows)");
+    let backend = clicker::probe()?;
+    println!("entrada  : {backend}");
 
-    if session.eq_ignore_ascii_case("wayland") {
+    if session.eq_ignore_ascii_case("wayland") && backend.starts_with("enigo") {
         eprintln!();
-        eprintln!("aviso: sesión Wayland. enigo llega por XWayland, así que los clics");
-        eprintln!("       no se inyectan en ventanas Wayland nativas hasta que exista");
-        eprintln!("       el backend uinput. Prueba en una ventana X11 antes de fiarte.");
+        eprintln!("aviso: estás en Wayland y solo se encontró el backend X11. Los clics");
+        eprintln!("       llegarán a ventanas XWayland, no a las nativas. Comprueba que");
+        eprintln!("       el compositor exponga zwlr_virtual_pointer_manager_v1.");
     }
 
     Ok(())

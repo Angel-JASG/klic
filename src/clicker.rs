@@ -3,55 +3,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use enigo::{Button as EnigoButton, Direction, Enigo, Mouse, Settings};
-
-use crate::config::{Config, MouseButton};
+use crate::backends::{self, Emitter};
+use crate::config::Config;
 
 /// Máximo tiempo que el hilo duerme sin revisar la señal de parada.
 const SLEEP_STEP: Duration = Duration::from_millis(10);
 
-fn to_enigo(button: MouseButton) -> EnigoButton {
-    match button {
-        MouseButton::Left => EnigoButton::Left,
-        MouseButton::Right => EnigoButton::Right,
-        MouseButton::Middle => EnigoButton::Middle,
-    }
-}
-
-/// Quien pulsa el botón. Existe para poder probar el motor sin servidor gráfico.
-pub trait Emitter: Send {
-    fn click(&mut self, button: MouseButton) -> Result<(), String>;
-}
-
-/// Emisor real, basado en enigo (X11/XWayland en Linux, SendInput en Windows).
-pub struct EnigoEmitter {
-    enigo: Enigo,
-}
-
-impl EnigoEmitter {
-    pub fn open() -> Result<Self, String> {
-        Enigo::new(&Settings::default())
-            .map(|enigo| Self { enigo })
-            .map_err(|e| {
-                format!(
-                    "{e}\n  pista: en Wayland nativo enigo no inyecta eventos; \
-                 funciona en X11 y en ventanas XWayland."
-                )
-            })
-    }
-}
-
-impl Emitter for EnigoEmitter {
-    fn click(&mut self, button: MouseButton) -> Result<(), String> {
-        self.enigo
-            .button(to_enigo(button), Direction::Click)
-            .map_err(|e| e.to_string())
-    }
-}
-
-/// Comprueba que el backend de entrada pueda abrirse en esta sesión.
-pub fn probe() -> Result<(), String> {
-    EnigoEmitter::open().map(|_| ())
+/// Abre el mejor backend disponible y devuelve su nombre.
+pub fn probe() -> Result<&'static str, String> {
+    backends::open_default().map(|emitter| emitter.name())
 }
 
 /// Desfase pseudoaleatorio acotado a `[0, max_ms]`, sin dependencias extra.
@@ -87,11 +47,10 @@ pub struct Clicker {
 }
 
 impl Clicker {
-    /// Arranca con el emisor real. Abre el backend antes de lanzar el hilo, así el
-    /// error se ve de inmediato y no se pierde dentro del hilo.
+    /// Arranca con el backend por defecto. Abre el emisor antes de lanzar el hilo,
+    /// así el error se ve de inmediato y no se pierde dentro del hilo.
     pub fn start(config: Config) -> Result<Self, String> {
-        let emitter = EnigoEmitter::open()?;
-        Self::start_with(config, || Ok(Box::new(emitter)))
+        Self::start_with(config, backends::open_default)
     }
 
     /// Arranca con un emisor arbitrario. Es el punto de entrada para los tests.
@@ -186,7 +145,7 @@ fn record(slot: &Mutex<Option<String>>, err: String) {
 /// Hace clics en el hilo actual, bloqueando hasta terminar.
 pub fn run_blocking(config: Config) -> Result<u64, String> {
     let config = config.sanitized();
-    let mut emitter = EnigoEmitter::open()?;
+    let mut emitter = backends::open_default()?;
     let never = AtomicBool::new(true);
     let mut done = 0u64;
 
@@ -219,6 +178,7 @@ pub fn run_blocking(config: Config) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MouseButton;
     use std::sync::atomic::AtomicUsize;
 
     struct MockEmitter {
@@ -235,6 +195,10 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "mock"
         }
     }
 

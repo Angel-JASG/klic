@@ -80,34 +80,23 @@ arranca con los valores por defecto.
 
 ## Plataformas
 
-Sé honesto sobre esto porque no es lo mismo en todas partes:
+klic elige el backend al arrancar y `klic doctor` dice cuál usa:
 
-| Entorno | Estado |
-| --- | --- |
-| Linux X11 | Funciona |
-| Linux Wayland con XWayland | Funciona **solo en ventanas X11/XWayland**; las apps Wayland nativas no reciben los clics |
-| Linux Wayland puro | No. Requiere `uinput` o `ydotool`. Pendiente |
-| Windows | Funciona (SendInput) |
+| Entorno | Backend | Estado |
+| --- | --- | --- |
+| Linux Wayland con `zwlr_virtual_pointer_manager_v1` (Hyprland, Sway, wlroots) | `zwlr_virtual_pointer` | Funciona, sin root ni reglas udev |
+| Linux Wayland sin ese protocolo | `enigo` | Solo alcanza ventanas XWayland |
+| Linux X11 | `enigo` | Funciona |
+| Windows | `enigo` (SendInput) | Funciona |
+| macOS | `enigo` | Sin probar |
 
-En Wayland nativo el roadmap es un backend `uinput`. La regla udev correcta da acceso a
-`/dev/uinput` **sin** meterte en el grupo `input`, que además de escribir te daría lectura
-de todo el teclado:
-
-```sh
-sudo groupadd -f klic
-sudo usermod -aG klic "$USER"
-echo 'KERNEL=="uinput", GROUP="klic", MODE="0660", OPTIONS+="static_node=uinput"' \
-  | sudo tee /etc/udev/rules.d/60-klic.rules
-sudo udevadm control --reload-rules && sudo udevadm trigger
-```
-
-No te añadas nunca al grupo `input`: concede más de lo que klic necesita. El backend
-`uinput` todavía no está implementado; esto queda como preparación.
+En Wayland nativo se habla con el compositor por el socket: no hace falta `/dev/uinput`,
+ni `sudo`, ni meterte en el grupo `input`. Ese camino queda como plan B si algún
+compositor no expone el protocolo.
 
 ## Estado
 
-v0.1.0. Funciona y está probado en X11/XWayland; el backend Wayland nativo es el siguiente
-paso. Sin telemetría, sin red, sin cuenta.
+v0.1.0. Probado en Hyprland (Wayland nativo) y en X11. Sin telemetría, sin red, sin cuenta.
 
 ## Licencia
 
