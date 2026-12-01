@@ -1,15 +1,18 @@
 version: 2
+
+# Solo GitHub Actions.
+#
+# Las crates se actualizan a mano con `cargo update` (ver CONTRIBUTING.md): el
+# repositorio canónico está en Kitzuna y este de GitHub es un espejo que se
+# sobrescribe, así que un PR de Dependabot aquí no se puede fusionar.
+#
+# Las actions sí se avisan porque son código de terceros ejecutándose con token
+# en el CI; si sale un PR, se aplica el bump en Kitzuna y se cierra este.
 updates:
-  - package-ecosystem: cargo
-    directory: /
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 3
-    commit-message:
-      prefix: chore
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 1
     commit-message:
       prefix: chore

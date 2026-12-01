@@ -54,6 +54,27 @@ compilaste y probaste.**
 - `thiserror` para errores de dominio, `anyhow` no se usa aquí. Nada de `unwrap` fuera de
   tests o invariantes locales.
 
+## Dependencias
+
+Este repositorio tiene el canónico en Kitzuna (`git.alpyr.net`) y GitHub es un espejo
+que se sobrescribe en cada push. Eso condiciona cómo se actualizan las dependencias.
+
+**Crates:** a mano, una vez al mes o cuando algo lo pida.
+
+```sh
+cargo update
+cargo test && cargo clippy --all-targets -- -D warnings
+```
+
+Lee el CHANGELOG de lo que suba de versión menor o mayor antes de aceptarlo. `enigo` está
+fijada exacta a propósito: es la crate que inyecta input.
+
+**GitHub Actions:** Dependabot abre un PR mensual en GitHub. No se fusiona allí. El flujo es:
+
+1. Leer el PR y comprobar que la CI del PR pasó.
+2. Aplicar el mismo cambio en Kitzuna (SHA nuevo + comentario de versión).
+3. Cerrar el PR explicando en qué commit se aplicó.
+
 ## Licencia de las contribuciones
 
 Al enviar un PR aceptas que tu aportación se publique bajo la licencia MIT del proyecto.
