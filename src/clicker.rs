@@ -124,8 +124,10 @@ impl Clicker {
 
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        // Sin join a propósito: si el hilo está bloqueado escribiendo al compositor,
+        // esperar aquí congelaría la interfaz entera. Se deja que termine solo.
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            drop(handle);
         }
     }
 }
@@ -290,6 +292,35 @@ mod tests {
 
         wait_until_stopped(&clicker, Duration::from_secs(2));
         assert_eq!(clicker.error().as_deref(), Some("sin backend"));
+    }
+
+    #[test]
+    fn stop_no_se_cuelga_si_el_emisor_esta_atascado() {
+        struct Atascado;
+        impl Emitter for Atascado {
+            fn click(&mut self, _button: MouseButton) -> Result<(), String> {
+                thread::sleep(Duration::from_secs(30));
+                Ok(())
+            }
+            fn name(&self) -> &'static str {
+                "atascado"
+            }
+        }
+
+        let config = Config {
+            interval_ms: 1,
+            ..Config::default()
+        };
+        let mut clicker = Clicker::start_with(config, || Ok(Box::new(Atascado))).unwrap();
+        thread::sleep(Duration::from_millis(50));
+
+        let inicio = Instant::now();
+        clicker.stop();
+        assert!(
+            inicio.elapsed() < Duration::from_millis(250),
+            "stop tardó {:?} con el emisor atascado",
+            inicio.elapsed()
+        );
     }
 
     #[test]

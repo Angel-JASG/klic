@@ -2,18 +2,22 @@ mod app;
 mod backends;
 mod clicker;
 mod config;
+#[cfg(unix)]
+mod control;
 mod ui;
 
 use std::io::stdout;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    MouseButton as MouseBtn, MouseEvent, MouseEventKind,
+    self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+    KeyCode, KeyEventKind, KeyModifiers, MouseButton as MouseBtn, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -28,7 +32,7 @@ use config::{Config, MouseButton};
 #[command(
     name = "klic",
     version,
-    about = "Autoclicker de terminal: intervalo configurable, contador en vivo y ajustes persistentes."
+    about = "Autoclicker de terminal: intervalo configurable, contador en vivo y atajo global."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -56,6 +60,20 @@ enum Command {
     },
     /// Comprueba si este equipo puede simular clics.
     Doctor,
+    /// Controla la instancia que ya está corriendo. Pensado para un atajo del compositor.
+    Ctl {
+        #[arg(value_enum)]
+        action: CtlAction,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum CtlAction {
+    Toggle,
+    Start,
+    Stop,
+    Status,
+    Quit,
 }
 
 fn main() -> ExitCode {
@@ -67,6 +85,7 @@ fn main() -> ExitCode {
             run_tui(config, warning)
         }
         Command::Doctor => doctor(),
+        Command::Ctl { action } => ctl(action),
         Command::Click {
             interval,
             count,
@@ -120,6 +139,19 @@ fn doctor() -> Result<(), String> {
     let backend = clicker::probe()?;
     println!("entrada  : {backend}");
 
+    #[cfg(unix)]
+    match control::socket_path() {
+        Ok(path) => {
+            let estado = if control::send(&path, control::Command::Status).is_ok() {
+                "hay una instancia escuchando"
+            } else {
+                "libre"
+            };
+            println!("control  : {} ({estado})", path.display());
+        }
+        Err(err) => println!("control  : {err}"),
+    }
+
     if session.eq_ignore_ascii_case("wayland") && backend.starts_with("enigo") {
         eprintln!();
         eprintln!("aviso: estás en Wayland y solo se encontró el backend X11. Los clics");
@@ -130,11 +162,38 @@ fn doctor() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn ctl(action: CtlAction) -> Result<(), String> {
+    use control::Command as Ctl;
+    let path = control::socket_path()?;
+    let command = match action {
+        CtlAction::Toggle => Ctl::Toggle,
+        CtlAction::Start => Ctl::Start,
+        CtlAction::Stop => Ctl::Stop,
+        CtlAction::Status => Ctl::Status,
+        CtlAction::Quit => Ctl::Quit,
+    };
+    println!("{}", control::send(&path, command)?);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ctl(_action: CtlAction) -> Result<(), String> {
+    Err("el socket de control solo existe en Unix".to_string())
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         disable_raw_mode().ok();
-        execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture, Show).ok();
+        execute!(
+            stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            DisableFocusChange,
+            Show
+        )
+        .ok();
         previous(info);
     }));
 }
@@ -145,7 +204,12 @@ struct TuiGuard;
 impl TuiGuard {
     fn enter() -> Result<Self, String> {
         enable_raw_mode().map_err(|e| format!("no se pudo activar el modo crudo: {e}"))?;
-        if let Err(err) = execute!(stdout(), EnterAlternateScreen, EnableMouseCapture) {
+        if let Err(err) = execute!(
+            stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableFocusChange
+        ) {
             disable_raw_mode().ok();
             return Err(format!("no se pudo abrir la pantalla alternativa: {err}"));
         }
@@ -156,8 +220,54 @@ impl TuiGuard {
 impl Drop for TuiGuard {
     fn drop(&mut self) {
         disable_raw_mode().ok();
-        execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture, Show).ok();
+        execute!(
+            stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            DisableFocusChange,
+            Show
+        )
+        .ok();
     }
+}
+
+#[cfg(unix)]
+fn start_control(app: &mut App) -> Option<control::Server> {
+    use std::sync::Mutex;
+
+    let path = match control::socket_path() {
+        Ok(path) => path,
+        Err(err) => {
+            app.note(format!("sin atajos globales: {err}"));
+            return None;
+        }
+    };
+
+    let status = Arc::new(Mutex::new(control::Status::default()));
+    match control::Server::spawn(path, Arc::clone(&status)) {
+        Ok((server, rx)) => {
+            app.attach_control(rx, status);
+            Some(server)
+        }
+        Err(err) => {
+            app.note(format!("sin atajos globales: {err}"));
+            None
+        }
+    }
+}
+
+/// Cierra el clic y el terminal si el proceso recibe SIGINT, SIGTERM o SIGHUP.
+fn install_signal_flag() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    for signal in [
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGHUP,
+    ] {
+        let _ = signal_hook::flag::register(signal, Arc::clone(&flag));
+    }
+    flag
 }
 
 fn run_tui(config: Config, warning: Option<String>) -> Result<(), String> {
@@ -165,14 +275,25 @@ fn run_tui(config: Config, warning: Option<String>) -> Result<(), String> {
     let _guard = TuiGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
     let mut app = App::new(config, warning);
-    event_loop(&mut terminal, &mut app)
+
+    #[cfg(unix)]
+    let _control = start_control(&mut app);
+
+    let terminate = install_signal_flag();
+    event_loop(&mut terminal, &mut app, &terminate)
 }
 
 fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
+    terminate: &AtomicBool,
 ) -> Result<(), String> {
     loop {
+        if terminate.load(Ordering::SeqCst) {
+            app.stop();
+            return Ok(());
+        }
+
         app.tick();
         terminal
             .draw(|frame| ui::draw(frame, app))
@@ -187,6 +308,10 @@ fn event_loop(
                     handle_key(app, key.code, key.modifiers);
                 }
                 Event::Mouse(mouse) => handle_mouse(app, area, mouse),
+                Event::FocusLost if app.is_running() => {
+                    app.stop();
+                    app.note("parado al perder el foco del terminal".to_string());
+                }
                 _ => {}
             }
         }
@@ -221,8 +346,17 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     }
 
     match code {
-        KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
-        KeyCode::Char(' ') => app.toggle(),
+        KeyCode::Char('q') => app.should_quit = true,
+        KeyCode::Esc => {
+            // Esc es el freno: si está corriendo, para; si no, sale.
+            if app.is_running() {
+                app.stop();
+                app.note("parado con Esc".to_string());
+            } else {
+                app.should_quit = true;
+            }
+        }
+        KeyCode::Char(' ') | KeyCode::Char('s') => app.toggle(),
         KeyCode::Up | KeyCode::Char('+') | KeyCode::Char('=') => app.nudge(10),
         KeyCode::Down | KeyCode::Char('-') => app.nudge(-10),
         KeyCode::Right => app.nudge(1),

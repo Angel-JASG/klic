@@ -253,6 +253,7 @@ fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
     ));
     spans.extend(hint("↑↓", "±10 ms"));
     spans.extend(hint("b", "botón"));
+    spans.extend(hint("esc", "parar"));
     spans.extend(hint("q", "salir"));
 
     let [first, second] =

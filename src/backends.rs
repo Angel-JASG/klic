@@ -156,11 +156,9 @@ impl Emitter for WaylandEmitter {
         let time = self.now_ms();
 
         self.pointer.button(time, code, ButtonState::Pressed);
-        self.pointer.frame();
-        self.connection.flush().map_err(|e| e.to_string())?;
-
         self.pointer.button(time, code, ButtonState::Released);
         self.pointer.frame();
+        // Un solo flush por clic: el doble era backpressure gratis contra el compositor.
         self.connection.flush().map_err(|e| e.to_string())
     }
 

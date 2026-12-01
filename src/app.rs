@@ -3,6 +3,12 @@ use std::time::Instant;
 use crate::clicker::Clicker;
 use crate::config::{self, Config, MouseButton};
 
+#[cfg(unix)]
+pub struct ControlChannel {
+    pub rx: std::sync::mpsc::Receiver<crate::control::Command>,
+    pub status: std::sync::Arc<std::sync::Mutex<crate::control::Status>>,
+}
+
 pub struct App {
     pub config: Config,
     pub clicker: Option<Clicker>,
@@ -12,6 +18,8 @@ pub struct App {
     pub should_quit: bool,
     last_sample: Instant,
     last_count: u64,
+    #[cfg(unix)]
+    control: Option<ControlChannel>,
 }
 
 impl App {
@@ -25,6 +33,77 @@ impl App {
             should_quit: false,
             last_sample: Instant::now(),
             last_count: 0,
+            #[cfg(unix)]
+            control: None,
+        }
+    }
+
+    pub fn note(&mut self, text: String) {
+        self.message = text;
+    }
+
+    /// Conecta el canal de control: `klic ctl toggle` desde un atajo del compositor.
+    #[cfg(unix)]
+    pub fn attach_control(
+        &mut self,
+        rx: std::sync::mpsc::Receiver<crate::control::Command>,
+        status: std::sync::Arc<std::sync::Mutex<crate::control::Status>>,
+    ) {
+        self.control = Some(ControlChannel { rx, status });
+        self.message = "control activo: engancha «klic ctl toggle» a una tecla".to_string();
+    }
+
+    /// Ejecuta una orden llegada por el socket.
+    #[cfg(unix)]
+    pub fn apply(&mut self, command: crate::control::Command) {
+        use crate::control::Command;
+        match command {
+            Command::Toggle => self.toggle(),
+            Command::Start => {
+                if !self.is_running() {
+                    self.start();
+                }
+            }
+            Command::Stop => {
+                if self.is_running() {
+                    self.stop();
+                }
+            }
+            Command::Status => {
+                let estado = if self.is_running() {
+                    "en marcha"
+                } else {
+                    "detenido"
+                };
+                self.message = format!("{estado} · {} clics", self.clicks);
+            }
+            Command::Quit => self.should_quit = true,
+        }
+    }
+
+    #[cfg(unix)]
+    fn poll_control(&mut self) {
+        let mut pendientes = Vec::new();
+        if let Some(channel) = &self.control {
+            while let Ok(command) = channel.rx.try_recv() {
+                pendientes.push(command);
+            }
+        }
+        for command in pendientes {
+            self.apply(command);
+        }
+    }
+
+    #[cfg(unix)]
+    fn publish_status(&self) {
+        let Some(channel) = &self.control else {
+            return;
+        };
+        if let Ok(mut status) = channel.status.lock() {
+            status.running = self.is_running();
+            status.clicks = self.clicks;
+            status.interval_ms = self.config.interval_ms;
+            status.limit = self.config.count;
         }
     }
 
@@ -75,6 +154,16 @@ impl App {
 
     /// Refresca contadores y detecta el final por límite, por parada o por error.
     pub fn tick(&mut self) {
+        #[cfg(unix)]
+        self.poll_control();
+
+        self.refresh();
+
+        #[cfg(unix)]
+        self.publish_status();
+    }
+
+    fn refresh(&mut self) {
         let Some(clicker) = &self.clicker else {
             return;
         };
@@ -208,5 +297,24 @@ mod tests {
         assert_eq!(app.config.count, Some(10_000));
         app.cycle_limit();
         assert_eq!(app.config.count, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn las_ordenes_del_socket_cambian_el_estado() {
+        use crate::control::{Command, Status};
+        use std::sync::{Arc, Mutex, mpsc};
+
+        let (tx, rx) = mpsc::channel();
+        let mut app = App::new(Config::default(), None);
+        app.attach_control(rx, Arc::new(Mutex::new(Status::default())));
+
+        tx.send(Command::Status).unwrap();
+        app.tick();
+        assert!(app.message.contains("detenido"), "{}", app.message);
+
+        tx.send(Command::Quit).unwrap();
+        app.tick();
+        assert!(app.should_quit);
     }
 }
