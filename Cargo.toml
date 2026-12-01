@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Autoclicker de terminal: intervalo configurable, contador en vivo y ajustes persistentes."
+authors = ["José Ángel Serrano Gándara"]
 license = "MIT"
 repository = "https://git.alpyr.net/Angel-JASG/klic"
 homepage = "https://git.alpyr.net/Angel-JASG/klic"

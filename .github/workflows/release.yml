@@ -1,0 +1,35 @@
+name: Release
+
+# Solo en GitHub: en el Gitea principal las releases se hacen a mano.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Comprobar antes de empaquetar
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Compilar
+        run: cargo build --release --locked
+      - name: Empaquetar
+        run: |
+          mkdir -p dist
+          tar czf "dist/klic-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C target/release klic
+          cd dist && sha256sum ./*.tar.gz > SHA256SUMS
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
