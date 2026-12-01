@@ -8,7 +8,7 @@ desde cualquier aplicación y arranca o para. Sin configurar nada.
   klic  0.1.0                                                               ○ parado
   ──────────────────────────────────────────────────────────────────────────────────
     ▶  Empezar                                                           [ espacio ]
-     F6 desde cualquier app arranca o para · Mayús+F6 siempre para
+     F6 arranca o para · Mayús+F6 siempre para, desde cualquier aplicación
 
   intervalo  50 ms  20.0 cps
   botón      izquierdo  b
@@ -28,7 +28,8 @@ desde cualquier aplicación y arranca o para. Sin configurar nada.
 cargo install --path .
 ```
 
-El binario tiene que estar en el `PATH`, porque el atajo global lo ejecuta el compositor.
+No hace falta ponerlo en el `PATH`: el atajo se registra con la ruta absoluta del binario
+que estás ejecutando. Si mueves el ejecutable, vuelve a abrir `klic` y listo.
 
 ## Uso
 
@@ -45,6 +46,10 @@ klic doctor               # backend de entrada y estado del canal de control
 | --- | --- |
 | **F6** | **arranca o para desde cualquier aplicación** |
 | **Mayús+F6** | **para siempre, aunque estés en otra ventana** |
+
+Esas son las teclas que klic intenta usar. Si ya las tienes ocupadas en Hyprland, **no las
+toca**: elige la siguiente libre (por ejemplo `Mayús+F6` y `Super+F6`) y lo muestra en
+pantalla.
 | `espacio` / `s` | iniciar / detener dentro de la TUI |
 | `Esc` | parar (sale solo si ya está detenido) |
 | `↑` `↓` | intervalo ±10 ms |
@@ -61,9 +66,20 @@ Clic en `▶ Empezar` inicia o detiene; clic en `intervalo` (mitad izquierda/der
 
 ## Cómo funciona el atajo global
 
-Al arrancar, klic se registra en **Hyprland** con `hyprctl eval` (la API Lua del parser
-nuevo), y **al salir lo desregistra**. Las teclas solo están tomadas mientras klic está
-abierto; si cierras la terminal, `SIGTERM` limpia los binds igualmente.
+Al arrancar, klic lee `hyprctl binds -j` para ver qué teclas están ocupadas, elige las
+primeras libres de su lista y las registra con `hyprctl eval` (la API Lua del parser nuevo
+de Hyprland 0.5x). **No sobrescribe un atajo tuyo.** Al salir lo desregistra, así que las
+teclas solo están tomadas mientras klic está abierto.
+
+Dos avisos honestos:
+
+- Cerrar la terminal manda **SIGHUP** (no SIGTERM). klic escucha `SIGINT`, `SIGTERM` y
+  `SIGHUP`: los tres paran el clic y limpian los binds.
+- Con `kill -9` no hay forma de limpiar nada: el bind queda apuntando al binario hasta que
+  vuelvas a abrir klic (que limpia y re-registra al arrancar). Si te pasa, abre y cierra
+  `klic` una vez y queda resuelto.
+- Si el binario vive en una ruta con comillas o barras invertidas, klic se niega a
+  registrarlo y te lo dice, en vez de construir un comando mal escapado.
 
 Por debajo hay un socket en `$XDG_RUNTIME_DIR/klic.sock` (permisos `0600`, solo tu usuario).
 Eso es lo que ejecutan las teclas, y también puedes usarlo a mano:
@@ -85,7 +101,7 @@ Pensado para no repetir el accidente de dejarlo clicando sin control:
 - **F6 y Mayús+F6** funcionan sin tener la terminal delante.
 - **Pierde el foco el terminal** → se detiene solo.
 - **Cierras la terminal o matas el proceso** (`SIGINT`, `SIGTERM`, `SIGHUP`) → para el clic,
-  restaura la pantalla y quita los binds.
+  restaura la pantalla y quita los binds. Solo `kill -9` se escapa, y se arregla reabriendo.
 - **`Esc`** en la TUI es freno, no salida.
 - **`stop()` no bloquea**: si el hilo del clic se atasca escribiendo al compositor, la
   interfaz sigue respondiendo.

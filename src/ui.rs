@@ -226,12 +226,13 @@ fn draw_action(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_global(frame: &mut Frame, app: &App, area: Rect) {
-    let texto = if app.hotkeys_active {
-        "   F6 desde cualquier app arranca o para · Mayús+F6 siempre para"
-    } else {
-        "   sin atajo global: usa espacio aquí o `klic ctl toggle`"
+    let (texto, color) = match &app.hotkeys {
+        Some(atajos) => (format!("   {atajos}, desde cualquier aplicación"), ACCENT),
+        None => (
+            "   sin atajo global: usa espacio aquí o «klic ctl toggle»".to_string(),
+            DIM,
+        ),
     };
-    let color = if app.hotkeys_active { ACCENT } else { DIM };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(texto, Style::default().fg(color)))),
         area,

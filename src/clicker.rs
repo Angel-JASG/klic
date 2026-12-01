@@ -41,6 +41,7 @@ fn sleep_unless_stopped(flag: &AtomicBool, total: Duration) {
 /// Hilo que emite los clics. Se detiene al soltarlo o al llamar a `stop`.
 pub struct Clicker {
     running: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     clicks: Arc<AtomicU64>,
     error: Arc<Mutex<Option<String>>>,
     handle: Option<JoinHandle<()>>,
@@ -50,7 +51,8 @@ impl Clicker {
     /// Arranca con el backend por defecto. Abre el emisor antes de lanzar el hilo,
     /// así el error se ve de inmediato y no se pierde dentro del hilo.
     pub fn start(config: Config) -> Result<Self, String> {
-        Self::start_with(config, backends::open_default)
+        let emitter = backends::open_default()?;
+        Self::start_with(config, move || Ok(emitter))
     }
 
     /// Arranca con un emisor arbitrario. Es el punto de entrada para los tests.
@@ -60,10 +62,12 @@ impl Clicker {
     {
         let config = config.sanitized();
         let running = Arc::new(AtomicBool::new(true));
+        let finished = Arc::new(AtomicBool::new(false));
         let clicks = Arc::new(AtomicU64::new(0));
         let error = Arc::new(Mutex::new(None));
 
         let flag = Arc::clone(&running);
+        let done = Arc::clone(&finished);
         let counter = Arc::clone(&clicks);
         let error_slot = Arc::clone(&error);
         let wait = Duration::from_millis(config.interval_ms);
@@ -77,6 +81,7 @@ impl Clicker {
                 Err(err) => {
                     record(&error_slot, err);
                     flag.store(false, Ordering::SeqCst);
+                    done.store(true, Ordering::SeqCst);
                     return;
                 }
             };
@@ -99,10 +104,12 @@ impl Clicker {
             }
 
             flag.store(false, Ordering::SeqCst);
+            done.store(true, Ordering::SeqCst);
         });
 
         Ok(Self {
             running,
+            finished,
             clicks,
             error,
             handle: Some(handle),
@@ -124,8 +131,15 @@ impl Clicker {
 
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+
         // Sin join a propósito: si el hilo está bloqueado escribiendo al compositor,
-        // esperar aquí congelaría la interfaz entera. Se deja que termine solo.
+        // esperar aquí congelaría la interfaz. Pero se le da un margen corto para
+        // que termine el clic en curso y el contador no se quede corto.
+        let limite = Instant::now() + Duration::from_millis(150);
+        while !self.finished.load(Ordering::SeqCst) && Instant::now() < limite {
+            thread::sleep(Duration::from_millis(2));
+        }
+
         if let Some(handle) = self.handle.take() {
             drop(handle);
         }

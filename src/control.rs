@@ -110,6 +110,8 @@ impl Server {
 
         let listener = UnixListener::bind(&path)
             .map_err(|e| format!("no se pudo abrir {}: {e}", path.display()))?;
+        // bind y chmod no son atómicos; la ventana la cubre que XDG_RUNTIME_DIR
+        // es 0700, pero no la damos por supuesta.
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
 
@@ -157,6 +159,10 @@ fn attend(
     tx: &mpsc::Sender<Command>,
     status: &Arc<Mutex<Status>>,
 ) -> std::io::Result<()> {
+    // Un cliente que conecta y no escribe no puede colgar el bucle de aceptación
+    // (ni el Drop del servidor, que espera a este hilo).
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut writer = stream.try_clone()?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;

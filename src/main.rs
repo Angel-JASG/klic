@@ -263,7 +263,7 @@ fn start_control(app: &mut App) -> Option<control::Server> {
 fn start_hotkeys(app: &mut App) -> Option<hotkeys::Hotkeys> {
     match hotkeys::Hotkeys::install() {
         Ok(guard) => {
-            app.hotkeys_active = true;
+            app.hotkeys = Some(guard.describe());
             Some(guard)
         }
         Err(err) => {
@@ -296,10 +296,15 @@ fn run_tui(config: Config, warning: Option<String>) -> Result<(), String> {
     let mut app = App::new(config, warning);
 
     #[cfg(unix)]
-    let _control = start_control(&mut app);
+    let control = start_control(&mut app);
 
+    // Sin canal de control no hay a quién avisar: enganchar F6 sería mentir en pantalla
+    // y robarle la tecla al escritorio para nada.
     #[cfg(target_os = "linux")]
-    let _hotkeys = start_hotkeys(&mut app);
+    let _hotkeys = match &control {
+        Some(_) => start_hotkeys(&mut app),
+        None => None,
+    };
 
     let terminate = install_signal_flag();
     event_loop(&mut terminal, &mut app, &terminate)
