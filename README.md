@@ -1,19 +1,22 @@
 # klic
 
-**Autoclicker de terminal.** Un binario de unos pocos megas, una interfaz TUI y ninguna
-ventana de Electron. Intervalo configurable, jitter opcional, contador de clics en vivo y
-ajustes que persisten entre sesiones.
+**Autoclicker de terminal.** Un binario de ~1.5 MB, una TUI densa y ninguna ventana de
+Electron. Intervalo configurable, jitter opcional, contador en vivo, ajustes que persisten
+y ratón: puedes clicar el propio panel para cambiar los ajustes.
 
-```
-┌ klic  ·  autoclicker de terminal   EN MARCHA ┐
-│ intervalo  50 ms   meta 20.0 cps             │
-│ botón      izquierdo                         │
-│ jitter     desactivado                       │
-│ límite     sin límite                        │
-│                                              │
-│ clics      137                               │
-│ cps real   19.9                              │
-└ ajustes ─────────────────────────────────────┘
+```text
+  klic  0.1.0                                              ○ detenido
+  ──────────────────────────────────────────────────────────────────────
+  intervalo  50 ms  20.0 cps
+  botón      izquierdo  b
+  jitter     hasta +20 ms  j
+  límite     sin límite  l
+
+  clics  137    cps  19.9
+
+  ──────────────────────────────────────────────────────────────────────
+   espacio  detener    ↑↓  ±10 ms    b  botón    q  salir
+   haciendo clic cada 50 ms (20.0 cps) con el botón izquierdo
 ```
 
 ## Instalación
@@ -39,7 +42,7 @@ klic click --button right --jitter 20
 klic doctor               # ¿puede este equipo simular clics?
 ```
 
-### Teclas en la TUI
+### Teclas
 
 | Tecla | Acción |
 | --- | --- |
@@ -48,8 +51,17 @@ klic doctor               # ¿puede este equipo simular clics?
 | `←` `→` | intervalo ±1 ms |
 | `b` | cambiar botón (izquierdo, derecho, central) |
 | `j` | jitter: 0 → 20 → 50 → 120 ms |
-| `l` | límite de clics: sin límite → 100 → 1000 → 10000 |
-| `q` | salir |
+| `l` | límite: sin límite → 100 → 1000 → 10000 |
+| `q` / `Esc` | salir |
+
+### Ratón
+
+| Acción | Efecto |
+| --- | --- |
+| clic en `intervalo` (mitad izquierda / derecha) | −10 / +10 ms |
+| clic en `botón`, `jitter` o `límite` | rota ese ajuste |
+| clic en la cabecera o en el contador | iniciar / detener |
+| rueda | ±10 ms |
 
 ## Configuración
 
@@ -59,9 +71,12 @@ Los ajustes se guardan en `~/.config/klic/config.toml` al detener:
 interval_ms = 50
 jitter_ms = 0
 button = "left"
+count = 100
 ```
 
-`count` se omite cuando no hay límite.
+Se sanean al cargar: el intervalo nunca baja de 1 ms ni sube de 60 s, el jitter se corta en
+1 s y el límite en un millón. Un archivo corrupto no se pisa en silencio: la TUI avisa y
+arranca con los valores por defecto.
 
 ## Plataformas
 
@@ -71,19 +86,28 @@ Sé honesto sobre esto porque no es lo mismo en todas partes:
 | --- | --- |
 | Linux X11 | Funciona |
 | Linux Wayland con XWayland | Funciona **solo en ventanas X11/XWayland**; las apps Wayland nativas no reciben los clics |
-| Linux Wayland puro | No. Requiere `uinput` (permisos de root o regla udev) o `ydotool`. Pendiente |
+| Linux Wayland puro | No. Requiere `uinput` o `ydotool`. Pendiente |
 | Windows | Funciona (SendInput) |
 
-En Wayland nativo el roadmap es un backend `uinput` con regla udev:
+En Wayland nativo el roadmap es un backend `uinput`. La regla udev correcta da acceso a
+`/dev/uinput` **sin** meterte en el grupo `input`, que además de escribir te daría lectura
+de todo el teclado:
 
+```sh
+sudo groupadd -f klic
+sudo usermod -aG klic "$USER"
+echo 'KERNEL=="uinput", GROUP="klic", MODE="0660", OPTIONS+="static_node=uinput"' \
+  | sudo tee /etc/udev/rules.d/60-klic.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
-KERNEL=="uinput", GROUP="input", MODE="0660"
-```
+
+No te añadas nunca al grupo `input`: concede más de lo que klic necesita. El backend
+`uinput` todavía no está implementado; esto queda como preparación.
 
 ## Estado
 
-v0.1.0. Funciona y está probado en X11/XWayland; el backend Wayland nativo es el
-siguiente paso. Sin telemetría, sin red, sin cuenta.
+v0.1.0. Funciona y está probado en X11/XWayland; el backend Wayland nativo es el siguiente
+paso. Sin telemetría, sin red, sin cuenta.
 
 ## Licencia
 

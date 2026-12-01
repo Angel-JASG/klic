@@ -1,152 +1,327 @@
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 
 use crate::app::App;
 
 const ACCENT: Color = Color::Rgb(122, 162, 247);
-const DIM: Color = Color::Rgb(120, 124, 140);
+const TEXT: Color = Color::Rgb(192, 202, 245);
+const DIM: Color = Color::Rgb(86, 95, 137);
+const FAINT: Color = Color::Rgb(48, 54, 82);
 const OK: Color = Color::Rgb(158, 206, 106);
 const WARN: Color = Color::Rgb(224, 175, 104);
 
-pub fn draw(frame: &mut Frame, app: &App) {
-    let areas = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(10),
-        Constraint::Length(3),
-        Constraint::Length(4),
-    ])
-    .split(frame.area());
+/// Acción que dispara un clic del ratón en la interfaz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Toggle,
+    IntervalUp,
+    IntervalDown,
+    CycleButton,
+    CycleJitter,
+    CycleLimit,
+}
 
-    let state = if app.is_running() {
-        Span::styled(
-            " EN MARCHA ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(OK)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled(
-            " DETENIDO ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(WARN)
-                .add_modifier(Modifier::BOLD),
-        )
+struct Rows {
+    header: Rect,
+    rule_top: Rect,
+    interval: Rect,
+    button: Rect,
+    jitter: Rect,
+    limit: Rect,
+    counter: Rect,
+    rule_bottom: Rect,
+    hints: Rect,
+}
+
+fn inset(area: Rect, x: u16, y: u16) -> Rect {
+    Rect {
+        x: area.x.saturating_add(x),
+        y: area.y.saturating_add(y),
+        width: area.width.saturating_sub(x.saturating_mul(2)),
+        height: area.height.saturating_sub(y),
+    }
+}
+
+fn rows(area: Rect) -> Rows {
+    let inner = inset(area, 2, 0);
+    let [header, rule_top, body, rule_bottom, hints] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(6),
+        Constraint::Length(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+
+    let [interval, button, jitter, limit, _gap, counter] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(3),
+    ])
+    .areas(body);
+
+    Rows {
+        header,
+        rule_top,
+        interval,
+        button,
+        jitter,
+        limit,
+        counter,
+        rule_bottom,
+        hints,
+    }
+}
+
+/// Traduce un clic a una acción según la fila en la que cayó.
+pub fn hit(area: Rect, column: u16, row: u16) -> Option<Action> {
+    let layout = rows(area);
+    let inside = |r: Rect| {
+        column >= r.x
+            && column < r.x.saturating_add(r.width)
+            && row >= r.y
+            && row < r.y.saturating_add(r.height)
     };
 
-    let header = Paragraph::new(Line::from(vec![
+    if inside(layout.interval) {
+        let midpoint = layout.interval.x + layout.interval.width / 2;
+        return Some(if column < midpoint {
+            Action::IntervalDown
+        } else {
+            Action::IntervalUp
+        });
+    }
+    if inside(layout.button) {
+        return Some(Action::CycleButton);
+    }
+    if inside(layout.jitter) {
+        return Some(Action::CycleJitter);
+    }
+    if inside(layout.limit) {
+        return Some(Action::CycleLimit);
+    }
+    if inside(layout.counter) || inside(layout.header) {
+        return Some(Action::Toggle);
+    }
+    None
+}
+
+pub fn draw(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+    if area.width < 44 || area.height < 12 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("terminal pequeña ({}x{})", area.width, area.height),
+                Style::default().fg(WARN),
+            ))),
+            area,
+        );
+        return;
+    }
+
+    let layout = rows(area);
+
+    draw_header(frame, app, layout.header);
+    draw_rule(frame, layout.rule_top);
+    draw_settings(frame, app, &layout);
+    draw_counter(frame, app, layout.counter);
+    draw_rule(frame, layout.rule_bottom);
+    draw_hints(frame, app, layout.hints);
+}
+
+fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
+    let status = if app.is_running() {
+        Span::styled(
+            "● en marcha",
+            Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled("○ detenido", Style::default().fg(DIM))
+    };
+
+    let left = Line::from(vec![
         Span::styled(
             "klic",
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ),
-        Span::raw("  ·  autoclicker de terminal  "),
-        state,
-    ]))
-    .block(Block::default().borders(Borders::ALL));
-    frame.render_widget(header, areas[0]);
+        Span::styled(
+            format!("  {}", env!("CARGO_PKG_VERSION")),
+            Style::default().fg(FAINT),
+        ),
+    ]);
+    let right = Line::from(status).right_aligned();
 
-    let limit = match app.config.count {
-        Some(n) => format!("{n}"),
-        None => "sin límite".to_string(),
-    };
+    let [l, r] = Layout::horizontal([Constraint::Min(0), Constraint::Length(12)]).areas(area);
+    frame.render_widget(Paragraph::new(left), l);
+    frame.render_widget(Paragraph::new(right), r);
+}
+
+fn draw_rule(frame: &mut Frame, area: Rect) {
+    let line = "─".repeat(area.width as usize);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(line, Style::default().fg(FAINT)))),
+        area,
+    );
+}
+
+fn draw_settings(frame: &mut Frame, app: &App, layout: &Rows) {
+    let label = |text: &'static str| Span::styled(format!("{text:<11}"), Style::default().fg(DIM));
+    let value = |text: String| Span::styled(text, Style::default().fg(TEXT));
+    let key = |text: String| Span::styled(format!("  {text}"), Style::default().fg(FAINT));
+
     let jitter = if app.config.jitter_ms == 0 {
         "desactivado".to_string()
     } else {
-        format!("+{} ms", app.config.jitter_ms)
+        format!("hasta +{} ms", app.config.jitter_ms)
+    };
+    let limite = match app.config.count {
+        Some(n) => format!("{n} clics"),
+        None => "sin límite".to_string(),
     };
 
-    let rows = vec![
-        Line::from(vec![
-            Span::styled("intervalo  ", Style::default().fg(DIM)),
-            Span::styled(
-                format!("{} ms", app.config.interval_ms),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("   meta {:.1} cps", app.config.cps()),
-                Style::default().fg(DIM),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("botón      ", Style::default().fg(DIM)),
-            Span::styled(
-                app.config.button.label().to_string(),
-                Style::default().fg(Color::White),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("jitter     ", Style::default().fg(DIM)),
-            Span::styled(jitter, Style::default().fg(Color::White)),
-        ]),
-        Line::from(vec![
-            Span::styled("límite     ", Style::default().fg(DIM)),
-            Span::styled(limit, Style::default().fg(Color::White)),
-        ]),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("clics      ", Style::default().fg(DIM)),
-            Span::styled(
-                app.clicks.to_string(),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("cps real   ", Style::default().fg(DIM)),
-            Span::styled(
-                format!("{:.1}", app.current_cps()),
-                Style::default().fg(Color::White),
-            ),
-        ]),
+    let lineas = [
+        (
+            layout.interval,
+            Line::from(vec![
+                label("intervalo"),
+                value(format!("{} ms", app.config.interval_ms)),
+                key(format!("{:.1} cps", app.config.cps())),
+            ]),
+        ),
+        (
+            layout.button,
+            Line::from(vec![
+                label("botón"),
+                value(app.config.button.label().to_string()),
+                key("b".to_string()),
+            ]),
+        ),
+        (
+            layout.jitter,
+            Line::from(vec![label("jitter"), value(jitter), key("j".to_string())]),
+        ),
+        (
+            layout.limit,
+            Line::from(vec![label("límite"), value(limite), key("l".to_string())]),
+        ),
     ];
 
-    let body = Paragraph::new(rows)
-        .wrap(Wrap { trim: false })
-        .block(Block::default().borders(Borders::ALL).title(" ajustes "));
-    frame.render_widget(body, areas[1]);
-
-    let status = Paragraph::new(Line::from(Span::styled(
-        format!(" {}", app.message),
-        Style::default().fg(DIM),
-    )))
-    .block(Block::default().borders(Borders::ALL).title(" estado "));
-    frame.render_widget(status, areas[2]);
-
-    let keys = Paragraph::new(vec![
-        Line::from(vec![
-            key("espacio"),
-            Span::raw(" iniciar/detener   "),
-            key("↑ ↓"),
-            Span::raw(" ±10 ms   "),
-            key("← →"),
-            Span::raw(" ±1 ms   "),
-            key("b"),
-            Span::raw(" botón   "),
-            key("j"),
-            Span::raw(" jitter"),
-        ]),
-        Line::from(vec![
-            key("l"),
-            Span::raw(" límite   "),
-            key("q"),
-            Span::raw(" salir"),
-        ]),
-    ])
-    .block(Block::default().borders(Borders::ALL).title(" teclas "));
-    frame.render_widget(keys, areas[3]);
+    for (rect, line) in lineas {
+        frame.render_widget(Paragraph::new(line), rect);
+    }
 }
 
-fn key(label: &str) -> Span<'static> {
-    Span::styled(
-        format!(" {label} "),
-        Style::default()
-            .fg(Color::Black)
-            .bg(ACCENT)
-            .add_modifier(Modifier::BOLD),
-    )
+fn draw_counter(frame: &mut Frame, app: &App, area: Rect) {
+    let cps = app.current_cps();
+    let line = Line::from(vec![
+        Span::styled("clics  ", Style::default().fg(DIM)),
+        Span::styled(
+            format!("{}", app.clicks),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("    cps  ", Style::default().fg(DIM)),
+        Span::styled(format!("{cps:.1}"), Style::default().fg(TEXT)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_hints(frame: &mut Frame, app: &App, area: Rect) {
+    let hint = |k: &'static str, t: &'static str| {
+        vec![
+            Span::styled(
+                format!(" {k} "),
+                Style::default().fg(Color::Black).bg(ACCENT),
+            ),
+            Span::styled(format!(" {t}   "), Style::default().fg(DIM)),
+        ]
+    };
+
+    let mut spans = Vec::new();
+    spans.extend(hint(
+        "espacio",
+        if app.is_running() {
+            "detener"
+        } else {
+            "empezar"
+        },
+    ));
+    spans.extend(hint("↑↓", "±10 ms"));
+    spans.extend(hint("b", "botón"));
+    spans.extend(hint("q", "salir"));
+
+    let [first, second] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), first);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!(" {}", app.message),
+            Style::default().fg(DIM),
+        ))),
+        second,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pantalla() -> Rect {
+        Rect::new(0, 0, 80, 24)
+    }
+
+    #[test]
+    fn el_clic_en_intervalo_baja_a_la_izquierda_y_sube_a_la_derecha() {
+        let area = pantalla();
+        let layout = rows(area);
+        let mitad = layout.interval.x + layout.interval.width / 2;
+        assert_eq!(
+            hit(area, layout.interval.x, layout.interval.y),
+            Some(Action::IntervalDown)
+        );
+        assert_eq!(
+            hit(area, mitad + 1, layout.interval.y),
+            Some(Action::IntervalUp)
+        );
+    }
+
+    #[test]
+    fn cada_fila_de_ajuste_responde() {
+        let area = pantalla();
+        let layout = rows(area);
+        assert_eq!(
+            hit(area, layout.button.x + 1, layout.button.y),
+            Some(Action::CycleButton)
+        );
+        assert_eq!(
+            hit(area, layout.jitter.x + 1, layout.jitter.y),
+            Some(Action::CycleJitter)
+        );
+        assert_eq!(
+            hit(area, layout.limit.x + 1, layout.limit.y),
+            Some(Action::CycleLimit)
+        );
+    }
+
+    #[test]
+    fn el_contador_alterna_la_marcha() {
+        let area = pantalla();
+        let layout = rows(area);
+        assert_eq!(
+            hit(area, layout.counter.x + 1, layout.counter.y),
+            Some(Action::Toggle)
+        );
+    }
+
+    #[test]
+    fn un_clic_en_zona_muerta_no_hace_nada() {
+        let area = pantalla();
+        assert_eq!(hit(area, 20, 15), None);
+    }
 }

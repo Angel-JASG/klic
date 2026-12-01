@@ -3,7 +3,7 @@ name = "klic"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Autoclicker de terminal: intervalo configurable, perfiles y contador en vivo."
+description = "Autoclicker de terminal: intervalo configurable, contador en vivo y ajustes persistentes."
 license = "MIT"
 repository = "https://git.alpyr.net/Angel-JASG/klic"
 homepage = "https://git.alpyr.net/Angel-JASG/klic"
@@ -12,10 +12,10 @@ keywords = ["autoclicker", "tui", "automation", "cli"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-anyhow = "1.0"
-clap = { version = "4.6", features = ["derive", "env"] }
+clap = { version = "4.6", features = ["derive"] }
 directories = "6.0"
-enigo = "0.6"
+# Fijada exacta a propósito: es la crate que inyecta input, no quiero sorpresas de minor.
+enigo = "=0.6.1"
 ratatui = "0.30"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.2"

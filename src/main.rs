@@ -5,9 +5,20 @@ mod ui;
 
 use std::io::stdout;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::cursor::Show;
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    MouseButton as MouseBtn, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::layout::Rect;
 
 use app::App;
 use config::{Config, MouseButton};
@@ -16,7 +27,7 @@ use config::{Config, MouseButton};
 #[command(
     name = "klic",
     version,
-    about = "Autoclicker de terminal: intervalo configurable, perfiles y contador en vivo."
+    about = "Autoclicker de terminal: intervalo configurable, contador en vivo y ajustes persistentes."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -50,7 +61,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let result = match cli.command.unwrap_or(Command::Tui) {
-        Command::Tui => run_tui(config::load()),
+        Command::Tui => {
+            let (config, warning) = stored();
+            run_tui(config, warning)
+        }
         Command::Doctor => doctor(),
         Command::Click {
             interval,
@@ -59,7 +73,7 @@ fn main() -> ExitCode {
             jitter,
         } => {
             let cfg = Config {
-                interval_ms: interval.max(1),
+                interval_ms: interval,
                 jitter_ms: jitter,
                 button,
                 count,
@@ -77,62 +91,103 @@ fn main() -> ExitCode {
     }
 }
 
+/// Configuración guardada, con aviso si el archivo existe pero no se puede interpretar.
+fn stored() -> (Config, Option<String>) {
+    match config::load() {
+        config::Load::Found(found) => (found, None),
+        config::Load::Missing => (Config::default(), None),
+        config::Load::Invalid(err) => (
+            Config::default(),
+            Some(format!(
+                "config inválida ({err}); usando valores por defecto"
+            )),
+        ),
+    }
+}
+
 fn doctor() -> Result<(), String> {
     println!("klic {}", env!("CARGO_PKG_VERSION"));
-    println!(
-        "sesión   : {}",
-        std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "desconocida".into())
-    );
+    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "desconocida".into());
+    println!("sesión   : {session}");
     println!(
         "config   : {}",
         config::path()
-            .map(|p| p.display().to_string())
+            .map(|path| path.display().to_string())
             .unwrap_or_else(|| "no disponible".into())
     );
+
     clicker::probe()?;
-    println!("entrada  : ok, el backend pudo abrirse");
+    println!("entrada  : backend abierto (X11/XWayland en Linux, SendInput en Windows)");
+
+    if session.eq_ignore_ascii_case("wayland") {
+        eprintln!();
+        eprintln!("aviso: sesión Wayland. enigo llega por XWayland, así que los clics");
+        eprintln!("       no se inyectan en ventanas Wayland nativas hasta que exista");
+        eprintln!("       el backend uinput. Prueba en una ventana X11 antes de fiarte.");
+    }
+
     Ok(())
 }
 
-fn run_tui(config: Config) -> Result<(), String> {
-    use ratatui::Terminal;
-    use ratatui::backend::CrosstermBackend;
-    use ratatui::crossterm::cursor::Show;
-    use ratatui::crossterm::execute;
-    use ratatui::crossterm::terminal::{
-        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-    };
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        disable_raw_mode().ok();
+        execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture, Show).ok();
+        previous(info);
+    }));
+}
 
-    enable_raw_mode().map_err(|e| e.to_string())?;
-    execute!(stdout(), EnterAlternateScreen).map_err(|e| e.to_string())?;
+/// Restaura el terminal pase lo que pase: error, panic o salida normal.
+struct TuiGuard;
+
+impl TuiGuard {
+    fn enter() -> Result<Self, String> {
+        enable_raw_mode().map_err(|e| format!("no se pudo activar el modo crudo: {e}"))?;
+        if let Err(err) = execute!(stdout(), EnterAlternateScreen, EnableMouseCapture) {
+            disable_raw_mode().ok();
+            return Err(format!("no se pudo abrir la pantalla alternativa: {err}"));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for TuiGuard {
+    fn drop(&mut self) {
+        disable_raw_mode().ok();
+        execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture, Show).ok();
+    }
+}
+
+fn run_tui(config: Config, warning: Option<String>) -> Result<(), String> {
+    install_panic_hook();
+    let _guard = TuiGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
-
-    let mut app = App::new(config);
-    let result = event_loop(&mut terminal, &mut app);
-
-    disable_raw_mode().ok();
-    execute!(terminal.backend_mut(), LeaveAlternateScreen, Show).ok();
-    terminal.show_cursor().ok();
-    result
+    let mut app = App::new(config, warning);
+    event_loop(&mut terminal, &mut app)
 }
 
 fn event_loop(
-    terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
 ) -> Result<(), String> {
-    use ratatui::crossterm::event::{self, Event, KeyEventKind};
-
     loop {
         app.tick();
         terminal
             .draw(|frame| ui::draw(frame, app))
             .map_err(|e| e.to_string())?;
 
-        if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())?
-            && let Event::Key(key) = event::read().map_err(|e| e.to_string())?
-            && key.kind == KeyEventKind::Press
-        {
-            handle_key(app, key.code, key.modifiers);
+        let size = terminal.size().map_err(|e| e.to_string())?;
+        let area = Rect::new(0, 0, size.width, size.height);
+
+        if event::poll(std::time::Duration::from_millis(100)).map_err(|e| e.to_string())? {
+            match event::read().map_err(|e| e.to_string())? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    handle_key(app, key.code, key.modifiers);
+                }
+                Event::Mouse(mouse) => handle_mouse(app, area, mouse),
+                _ => {}
+            }
         }
 
         if app.should_quit {
@@ -141,13 +196,24 @@ fn event_loop(
     }
 }
 
-fn handle_key(
-    app: &mut App,
-    code: ratatui::crossterm::event::KeyCode,
-    modifiers: ratatui::crossterm::event::KeyModifiers,
-) {
-    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+fn handle_mouse(app: &mut App, area: Rect, mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::ScrollUp => app.nudge(10),
+        MouseEventKind::ScrollDown => app.nudge(-10),
+        MouseEventKind::Down(MouseBtn::Left) => match ui::hit(area, mouse.column, mouse.row) {
+            Some(ui::Action::Toggle) => app.toggle(),
+            Some(ui::Action::IntervalUp) => app.nudge(10),
+            Some(ui::Action::IntervalDown) => app.nudge(-10),
+            Some(ui::Action::CycleButton) => app.cycle_button(),
+            Some(ui::Action::CycleJitter) => app.cycle_jitter(),
+            Some(ui::Action::CycleLimit) => app.cycle_limit(),
+            None => {}
+        },
+        _ => {}
+    }
+}
 
+fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
         app.should_quit = true;
         return;

@@ -15,13 +15,13 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, warning: Option<String>) -> Self {
         Self {
-            config,
+            config: config.sanitized(),
             clicker: None,
             clicks: 0,
             measured_cps: 0.0,
-            message: String::from("listo. espacio para empezar"),
+            message: warning.unwrap_or_else(|| "listo. espacio para empezar".to_string()),
             should_quit: false,
             last_sample: Instant::now(),
             last_count: 0,
@@ -34,9 +34,9 @@ impl App {
 
     pub fn toggle(&mut self) {
         if self.is_running() {
-            self.stop();
+            self.stop()
         } else {
-            self.start();
+            self.start()
         }
     }
 
@@ -63,22 +63,23 @@ impl App {
 
     pub fn stop(&mut self) {
         if let Some(mut clicker) = self.clicker.take() {
-            self.clicks = clicker.clicks();
+            // Primero se para el hilo y después se lee el contador: al revés se pierde
+            // el clic que estaba en vuelo.
             clicker.stop();
+            self.clicks = clicker.clicks();
             self.measured_cps = 0.0;
             self.message = format!("detenido tras {} clics", self.clicks);
             self.persist();
         }
     }
 
-    /// Refresca contadores y detecta el final por límite o por error del backend.
+    /// Refresca contadores y detecta el final por límite, por parada o por error.
     pub fn tick(&mut self) {
         let Some(clicker) = &self.clicker else {
             return;
         };
         self.clicks = clicker.clicks();
-        let alive = clicker.is_running();
-        if alive {
+        if clicker.is_running() {
             let elapsed = self.last_sample.elapsed().as_secs_f64();
             if elapsed >= 0.5 {
                 self.measured_cps = (self.clicks - self.last_count) as f64 / elapsed;
@@ -88,10 +89,14 @@ impl App {
             return;
         }
 
+        let error = clicker.error();
         let total = self.clicks;
         self.clicker = None;
         self.measured_cps = 0.0;
-        self.message = format!("terminado: {total} clics");
+        self.message = match error {
+            Some(err) => format!("detenido por error: {err}"),
+            None => format!("terminado: {total} clics"),
+        };
         self.persist();
     }
 
@@ -158,5 +163,50 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arranca_mostrando_el_aviso_de_config_rota() {
+        let app = App::new(Config::default(), Some("config inválida".to_string()));
+        assert_eq!(app.message, "config inválida");
+        assert!(!app.is_running());
+    }
+
+    #[test]
+    fn el_intervalo_no_baja_de_un_milisegundo_desde_la_ui() {
+        let mut app = App::new(Config::default(), None);
+        for _ in 0..500 {
+            app.nudge(-10);
+        }
+        assert_eq!(app.config.interval_ms, 1);
+    }
+
+    #[test]
+    fn el_boton_rota_por_los_tres_y_vuelve() {
+        let mut app = App::new(Config::default(), None);
+        app.cycle_button();
+        assert_eq!(app.config.button, MouseButton::Right);
+        app.cycle_button();
+        assert_eq!(app.config.button, MouseButton::Middle);
+        app.cycle_button();
+        assert_eq!(app.config.button, MouseButton::Left);
+    }
+
+    #[test]
+    fn el_limite_rota_y_termina_en_sin_limite() {
+        let mut app = App::new(Config::default(), None);
+        app.cycle_limit();
+        assert_eq!(app.config.count, Some(100));
+        app.cycle_limit();
+        assert_eq!(app.config.count, Some(1_000));
+        app.cycle_limit();
+        assert_eq!(app.config.count, Some(10_000));
+        app.cycle_limit();
+        assert_eq!(app.config.count, None);
     }
 }

@@ -1,8 +1,12 @@
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+
+/// Tope duro del archivo de configuración: nada de leer un gist de 2 GB.
+const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 /// Botón del ratón que se pulsa en cada clic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
@@ -59,11 +63,27 @@ impl Config {
         }
     }
 
+    /// Acota los valores a rangos seguros. Se aplica siempre al leer de disco y al arrancar.
+    pub fn sanitized(mut self) -> Self {
+        self.interval_ms = self.interval_ms.clamp(1, 60_000);
+        self.jitter_ms = self.jitter_ms.min(1_000);
+        self.count = self.count.map(|c| c.min(1_000_000));
+        self
+    }
+
     /// Sube o baja el intervalo respetando un mínimo de 1 ms.
     pub fn nudge(&mut self, delta_ms: i64) {
         let next = self.interval_ms as i64 + delta_ms;
         self.interval_ms = next.clamp(1, 60_000) as u64;
     }
+}
+
+/// Resultado de leer el archivo de configuración. Distingue "no hay" de "está roto":
+/// solo el segundo caso merece un aviso, y evita pisar la configuración del usuario en silencio.
+pub enum Load {
+    Found(Config),
+    Missing,
+    Invalid(String),
 }
 
 /// Ruta del archivo de configuración del usuario.
@@ -72,18 +92,43 @@ pub fn path() -> Option<PathBuf> {
         .map(|dirs| dirs.config_dir().join("config.toml"))
 }
 
-/// Carga la configuración. Un archivo ausente o ilegible no es un error: se usan los valores por defecto.
-pub fn load() -> Config {
+/// Lee la configuración del usuario sin bloquearse ni salirse del directorio esperado.
+pub fn load() -> Load {
     let Some(path) = path() else {
-        return Config::default();
+        return Load::Missing;
     };
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| toml::from_str(&raw).ok())
-        .unwrap_or_default()
+    // Solo archivos regulares: abrir un FIFO bloquearía la TUI para siempre.
+    if !fs::metadata(&path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+    {
+        return Load::Missing;
+    }
+    let Ok(file) = fs::File::open(&path) else {
+        return Load::Missing;
+    };
+    let mut raw = String::new();
+    if file
+        .take(MAX_CONFIG_BYTES)
+        .read_to_string(&mut raw)
+        .is_err()
+    {
+        return Load::Invalid("no se pudo leer como texto".to_string());
+    }
+    match parse(&raw) {
+        Ok(config) => Load::Found(config),
+        Err(err) => Load::Invalid(err),
+    }
 }
 
-/// Guarda la configuración. Devuelve la ruta escrita.
+/// Interpreta y sanea el TOML. Separado de `load` para poder probarlo sin tocar disco.
+fn parse(raw: &str) -> Result<Config, String> {
+    toml::from_str(raw)
+        .map(Config::sanitized)
+        .map_err(|e| e.to_string())
+}
+
+/// Guarda la configuración de forma atómica. Devuelve la ruta escrita.
 pub fn save(config: &Config) -> Result<PathBuf, String> {
     let path =
         path().ok_or_else(|| "no se pudo resolver el directorio de configuración".to_string())?;
@@ -91,8 +136,14 @@ pub fn save(config: &Config) -> Result<PathBuf, String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("no se pudo crear {}: {e}", parent.display()))?;
     }
-    let body = toml::to_string_pretty(config).map_err(|e| e.to_string())?;
-    fs::write(&path, body).map_err(|e| format!("no se pudo escribir {}: {e}", path.display()))?;
+    let body = toml::to_string_pretty(&config.clone().sanitized()).map_err(|e| e.to_string())?;
+
+    // Temporal + rename: nunca queda un config a medias, y no sigue symlinks
+    // (rename sustituye el enlace, no su destino).
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, body).map_err(|e| format!("no se pudo escribir {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("no se pudo reemplazar {}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -119,21 +170,42 @@ mod tests {
     }
 
     #[test]
-    fn cps_coherente() {
-        let c = Config {
-            interval_ms: 50,
-            ..Config::default()
-        };
-        assert!((c.cps() - 20.0).abs() < 1e-9);
-        let zero = Config {
+    fn sanear_acota_los_extremos() {
+        let cero = Config {
             interval_ms: 0,
             ..Config::default()
-        };
-        assert!(zero.cps().is_infinite());
+        }
+        .sanitized();
+        assert_eq!(cero.interval_ms, 1);
+        assert!(cero.cps().is_finite());
+
+        let enorme = Config {
+            interval_ms: u64::MAX,
+            jitter_ms: u64::MAX,
+            count: Some(u64::MAX),
+            ..Config::default()
+        }
+        .sanitized();
+        assert_eq!(enorme.interval_ms, 60_000);
+        assert_eq!(enorme.jitter_ms, 1_000);
+        assert_eq!(enorme.count, Some(1_000_000));
     }
 
     #[test]
-    fn config_va_y_vuelve() {
+    fn un_toml_con_intervalo_cero_no_produce_infinito() {
+        let c = parse("interval_ms = 0\ncount = 0\n").unwrap();
+        assert_eq!(c.interval_ms, 1);
+        assert!(c.cps().is_finite());
+    }
+
+    #[test]
+    fn un_toml_roto_no_es_un_config_valido() {
+        assert!(parse("interval_ms = ").is_err());
+        assert!(parse("interval_ms = \"cien\"").is_err());
+    }
+
+    #[test]
+    fn el_formato_en_disco_va_y_vuelve() {
         let original = Config {
             interval_ms: 250,
             jitter_ms: 20,
@@ -141,6 +213,10 @@ mod tests {
             count: Some(10),
         };
         let text = toml::to_string_pretty(&original).unwrap();
+        assert!(
+            text.contains("button = \"right\""),
+            "el botón debe serializarse en minúsculas"
+        );
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.interval_ms, 250);
         assert_eq!(back.jitter_ms, 20);
